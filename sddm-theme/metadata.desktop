@@ -1,0 +1,14 @@
+[SddmGreeterTheme]
+Name=Sunlit Path
+Description=A macOS Sequoia-inspired SDDM login screen theme
+Author=hakuu
+License=MIT
+Type=sddm-theme
+Version=1.0.0
+MainScript=Main.qml
+ConfigFile=theme.conf
+TranslationsDirectory=translations
+Theme-Id=sunlit-path
+Theme-API=2.0
+Screenshot=preview.png
+QtVersion=6
