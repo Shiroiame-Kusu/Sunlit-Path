@@ -41,6 +41,12 @@ qml6 Preview.qml -- --login --wallpaper file:///path/to/background.jpg
 
 安装主题不会注册通行密钥或启用 PAM 模块。SDDM 的 `allowEmptySubmission=true` 允许在空输入框按回车发起原生认证，由 PAM 决定结果。可在 `theme.conf.user` 的 `[General]` 中设为 `false` 禁止这种提交。SDDM 0.21 不支持独立的多轮 PIN 输入界面。不要把钥匙 PIN 当作系统密码输入。
 
+### 可选的安全密钥登录
+
+在 CachyOS 上可以单独[启用或撤销 KDE 和 SDDM 的按键认证](docs/security-key.md)。启用后，在密码框下面点钥匙图标，看到提示后按一下实体按钮。SDDM 也可以在空密码框按回车。KDE 按 Esc 可切回密码。
+
+**持有这把密钥的人就能登录此账号。** 此方式不要求密钥 PIN，也不要求同时提供系统密码。建议随身带走密钥。普通安装和还原主题都不会更改这项认证策略。
+
 ## 多屏尺寸
 
 SDDM 和 KDE 锁屏分别使用各自窗口所在屏幕的 [Qt 逻辑像素密度](https://doc.qt.io/qt-6/qscreen.html#physicalDotsPerInch-prop)，不会改动桌面设置。参照 [macOS 的点和像素分离](https://developer.apple.com/library/archive/documentation/GraphicsAnimation/Conceptual/HighResolutionOSX/Explained/Explained.html)，以 [27 英寸 Studio Display](https://support.apple.com/en-ke/111890) 在 2 倍缩放时每英寸约 109 个逻辑单位为设计基准。这是 Sunlit Path 的近似规则，具体尺寸由主题定义。
@@ -67,6 +73,9 @@ SDDM 和 KDE 锁屏分别使用各自窗口所在屏幕的 [Qt 逻辑像素密�
 ./tests/kde/run.sh
 ./tests/sddm.sh
 ./tests/install.sh
+./tests/security-key.py
 ```
 
 前两项使用模拟认证对象，覆盖凭据清空、切换输入方式、登录重试和会话选择。安装测试仅写临时目录，覆盖独立安装、更新、还原、系统文件变化、符号链接和写入失败回滚。手动验证可使用 `sddm-greeter-qt6 --test-mode --theme "$PWD/sddm-theme"` 和安装后的 `/usr/lib/kscreenlocker_greet --testing`。测试窗口中不要输入真实密码。
+
+安全密钥测试以普通用户运行，在临时目录中用 Linux-PAM 和模拟凭据验证两种登录方式、缺少模块、认证失败和还原流程。无需插入密钥。

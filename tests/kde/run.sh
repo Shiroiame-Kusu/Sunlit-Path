@@ -47,6 +47,8 @@ printf 'pragma Singleton\nimport QtQuick\nQtObject { property string password }\
 printf 'import QtQuick\nItem {}\n' > LockOsd.qml
 timeout 15s qml6 -I "$PWD" LockTest.qml 2>&1 | tee results.log
 grep -q 'KDE bridge checks passed' results.log
+timeout 5s qml6 -I "$PWD" LockTest.qml -- --key-success 2>&1 | tee -a results.log
+grep -q 'PASS no extra confirmation after a successful button press' results.log
 if grep -E 'TypeError:|ReferenceError:|SyntaxError:|Binding loop detected|Cannot assign|Unable to assign|Detected function .* in Connections|ShaderEffectSource:|Cannot use same item on different windows' results.log; then
     exit 1
 fi

@@ -32,12 +32,14 @@ Item {
     readonly property var pam: authenticator
     readonly property bool activeView: Window.window && Window.window.active
     readonly property bool chinese: Qt.locale().name.startsWith("zh")
-    property bool paused: false
-    property bool waitingForInput: false
-    property bool submitted: false
+    readonly property var flow: Sunlit.LockConversation
+    readonly property bool paused: flow.paused
+    readonly property bool waitingForInput: flow.stage === Sunlit.LockConversation.Input
+    readonly property bool submitted: flow.stage === Sunlit.LockConversation.Verifying
+    readonly property bool keySelected: current?.icon === "key"
+    readonly property bool canStart: activeView && !paused && !pam.unlocked && !pam.busy && !delaySeconds
+                                     && flow.stage === Sunlit.LockConversation.Ready
     property bool confirmUnlock: false
-    property string notification: ""
-    property string promptText: ""
     property double delayUntil: 0
     property int delaySeconds: 0
 
@@ -81,23 +83,21 @@ Item {
     readonly property int selected: choices.findIndex(m => m.descriptor.type === pam.authenticator)
     readonly property var current: selected >= 0 ? choices[selected] : null
 
+    function selectPassword() {
+        const primary = choices.find(m => m.icon === "password")
+        if (!primary || pam.unlocked) return
+        pam.authenticator = primary.descriptor.type
+    }
+
     function usePasswordIfUnavailable(previous) {
         if (pam.authenticator !== previous || pam.unlocked) return
-        const primary = choices.find(m => m.icon === "password")
-        if (!primary) return
-        pam.authenticator = primary.descriptor.type
-        notify(trLabel("This method is unavailable. Use your password.", "此方式暂不可用，请使用密码。"))
+        selectPassword()
+        flow.notify(trLabel("This method is unavailable. Use your password.", "此方式暂不可用，请使用密码。"))
     }
 
     function clearCredential() {
         PasswordSync.password = ""
         screen.passwordField.clear()
-    }
-
-    function notify(text) {
-        if (!text) return
-        notification = text
-        noticeTimer.restart()
     }
 
     function focusInput() {
@@ -106,16 +106,20 @@ Item {
     }
 
     function start() {
-        if (activeView && !paused && !pam.unlocked && !delaySeconds)
-            pam.startAuthenticating()
+        if (canStart) pam.startAuthenticating()
+    }
+
+    function retryKey() {
+        if (!keySelected || flow.stage !== Sunlit.LockConversation.Retry ||
+            paused || pam.unlocked || delaySeconds) return false
+        flow.reset()
+        start()
+        return true
     }
 
     function pause() {
-        paused = true
-        waitingForInput = false
-        submitted = false
-        promptText = ""
-        notification = ""
+        flow.paused = true
+        flow.reset()
         clearCredential()
         if (activeView && !pam.unlocked) pam.stopAuthenticating()
         if (Layouts.KWinVirtualKeyboard.visible) Layouts.KWinVirtualKeyboard.active = false
@@ -123,7 +127,7 @@ Item {
 
     function resume() {
         if (!paused) return
-        paused = false
+        flow.paused = false
         start()
         Qt.callLater(focusInput)
     }
@@ -139,13 +143,27 @@ Item {
     // Even a nominally touch-only method can ask PAM for a PIN. Show a
     // fresh masked field for that explicit prompt; never reuse prior input.
     function acceptPrompt(text) {
-        if (!pam.hadPrompt || pam.unlocked) return
-        if (submitted || waitingForInput || !current?.password) clearCredential()
-        submitted = false
-        waitingForInput = true
-        promptText = (current?.descriptor.showPrompt || /\bpin\b/i.test(text)) ? text : ""
-        if (promptText) notification = ""
+        if (!pam.hadPrompt || pam.unlocked || paused) return
+        // Each monitor receives this signal. Preserve text typed ahead of
+        // the first password prompt, even when a second view handles it.
+        if (submitted || !current?.password) clearCredential()
+        flow.stage = Sunlit.LockConversation.Input
+        flow.promptText = (current?.descriptor.showPrompt || /\bpin\b/i.test(text)) ? text.trim() : ""
+        if (flow.promptText) flow.notification = ""
         Qt.callLater(focusInput)
+    }
+
+    function showInfo(text) {
+        // pam-u2f sends its cue only after detecting the enrolled key and
+        // collecting any PIN. Keep it visible until PAM finishes or cancels.
+        if (keySelected && !waitingForInput && !paused &&
+            (text.trim() === "Press the button on your security key." ||
+             text.trim() === "Please touch the FIDO authenticator.")) {
+            flow.notification = ""
+            flow.stage = Sunlit.LockConversation.Touch
+            return
+        }
+        flow.notify(text)
     }
 
     function submit(value) {
@@ -153,16 +171,15 @@ Item {
             Qt.quit()
             return
         }
-        if (pam.unlocked || delaySeconds || submitted || !current || !value.length) return
+        if (paused || pam.unlocked || delaySeconds || submitted || !current || !value.length) return
         if (!waitingForInput) {
             start()
-            notify(trLabel("Please wait for the authentication prompt.", "请等待认证提示。"))
+            if (current.password)
+                flow.notify(trLabel("Please wait for the authentication prompt.", "请等待认证提示。"))
             return
         }
-        submitted = true
-        waitingForInput = false
-        promptText = ""
-        notification = ""
+        flow.reset()
+        flow.stage = Sunlit.LockConversation.Verifying
         pam.respond(value)
         clearCredential()
     }
@@ -171,18 +188,16 @@ Item {
         target: bridge.pam
         function onAuthenticatorChanged() {
             bridge.clearCredential()
-            bridge.waitingForInput = false
-            bridge.submitted = false
-            bridge.promptText = ""
-            bridge.notification = ""
+            bridge.flow.paused = false
+            bridge.flow.reset()
             Qt.callLater(bridge.focusInput)
         }
         function onPromptChanged() { bridge.acceptPrompt(bridge.pam.prompt) }
         function onPromptForSecretChanged() { bridge.acceptPrompt(bridge.pam.promptForSecret) }
-        function onInfoMessageChanged() { bridge.notify(bridge.pam.infoMessage) }
-        function onErrorMessageChanged() { bridge.notify(bridge.pam.errorMessage) }
-        function onNoninteractiveError(what, source) { bridge.notify(source.errorMessage) }
-        function onNoninteractiveInfo(what, source) { bridge.notify(source.infoMessage) }
+        function onInfoMessageChanged() { bridge.showInfo(bridge.pam.infoMessage) }
+        function onErrorMessageChanged() { bridge.flow.notify(bridge.pam.errorMessage) }
+        function onNoninteractiveError(what, source) { bridge.flow.notify(source.errorMessage) }
+        function onNoninteractiveInfo(what, source) { bridge.flow.notify(source.infoMessage) }
         function onLoginFailedDelayStarted(what, source, uSecDelay) {
             if (what !== 0 || !uSecDelay) return
             bridge.delayUntil = Date.now() + uSecDelay / 1000
@@ -190,11 +205,16 @@ Item {
         }
         function onFailed(what) {
             if (what !== 0 || bridge.paused) return
-            bridge.submitted = false
-            bridge.waitingForInput = false
-            bridge.promptText = ""
+            bridge.flow.reset()
             bridge.clearCredential()
-            bridge.notify(bridge.pam.errorMessage || bridge.trLabel("Unlock failed. Try again.", "解锁失败，请重试。"))
+            if (bridge.keySelected) {
+                // Repeated no-token failures make KScreenLocker disable the key
+                // for this lock. Retry only on an explicit button or Return.
+                bridge.flow.stage = Sunlit.LockConversation.Retry
+                bridge.flow.notify(bridge.pam.errorMessage)
+                return
+            }
+            bridge.flow.notify(bridge.pam.errorMessage || bridge.trLabel("Unlock failed. Try again.", "解锁失败，请重试。"))
             screen.shake()
             Qt.callLater(bridge.start)
             Qt.callLater(bridge.focusInput)
@@ -203,9 +223,7 @@ Item {
             if (!bridge.pam.unlocked) return
             bridge.pam.stopAuthenticating()
             bridge.clearCredential()
-            bridge.submitted = false
-            bridge.notification = ""
-            bridge.promptText = ""
+            bridge.flow.reset()
             if (bridge.current?.descriptor.expectingPrompt && !bridge.pam.hadPrompt) {
                 // Keep Plasma's explicit confirmation when no password was required.
                 bridge.confirmUnlock = true
@@ -220,7 +238,7 @@ Item {
     Timer {
         interval: 1000
         repeat: true
-        running: bridge.activeView && !bridge.paused && !bridge.pam.unlocked && !bridge.delaySeconds
+        running: bridge.canStart
         onTriggered: bridge.start()
     }
     Timer {
@@ -228,11 +246,6 @@ Item {
         repeat: true
         running: bridge.delaySeconds > 0
         onTriggered: bridge.updateDelay()
-    }
-    Timer {
-        id: noticeTimer
-        interval: 4000
-        onTriggered: bridge.notification = ""
     }
 
     Connections {
@@ -301,26 +314,40 @@ Item {
         onMethodSelected: index => {
             const method = bridge.choices[index]
             if (!method || bridge.pam.unlocked) return
+            if (index === bridge.selected) {
+                bridge.retryKey()
+                return
+            }
             bridge.pam.authenticator = method.descriptor.type
             bridge.start()
         }
         busy: bridge.submitted || bridge.delaySeconds > 0
         confirmVisible: bridge.confirmUnlock
         passwordVisible: !confirmVisible && (bridge.waitingForInput || (bridge.current?.password ?? true))
-        placeholder: /\bpin\b/i.test(bridge.promptText)
+        placeholder: /\bpin\b/i.test(bridge.flow.promptText)
                      ? bridge.trLabel("Enter PIN", "输入 PIN")
                      : bridge.trLabel("Enter Password", "输入密码")
         message: {
             if (bridge.delaySeconds > 0)
                 return bridge.trLabel("Try again in %1 s", "请在 %1 秒后重试").arg(bridge.delaySeconds)
-            if (bridge.notification) return bridge.notification
-            if (bridge.promptText) return bridge.promptText
-            if (!confirmVisible && !passwordVisible && bridge.current?.icon === "key")
-                return bridge.trLabel("Insert your key and press its button.", "请插入安全密钥并按一下按钮。")
+            if (bridge.flow.notification) return bridge.flow.notification
+            if (bridge.keySelected && bridge.flow.promptText === "Please enter the PIN:")
+                return bridge.trLabel("Enter your security key PIN.", "请输入安全密钥的 PIN。")
+            if (bridge.flow.promptText) return bridge.flow.promptText
+            if (!confirmVisible && !passwordVisible && bridge.keySelected && !bridge.paused) {
+                if (bridge.flow.stage === Sunlit.LockConversation.Retry)
+                    return bridge.trLabel("Check your security key and press Return to retry.", "请检查安全密钥，按回车键重试。")
+                if (bridge.flow.stage === Sunlit.LockConversation.Touch)
+                    return bridge.trLabel("Press the button on your security key.", "请按一下安全密钥上的按钮。")
+                if (bridge.submitted) return bridge.trLabel("Verifying…", "正在验证…")
+                return bridge.trLabel("Insert your security key.", "请插入安全密钥。")
+            }
             return ""
         }
         onSubmitted: password => bridge.submit(password)
-        onEscapeRequested: bridge.pause()
+        Keys.onReturnPressed: event => { event.accepted = !event.isAutoRepeat && bridge.retryKey() }
+        Keys.onEnterPressed: event => { event.accepted = !event.isAutoRepeat && bridge.retryKey() }
+        onEscapeRequested: bridge.keySelected ? bridge.selectPassword() : bridge.pause()
         onActivity: bridge.resume()
         canVirtualKeyboard: passwordVisible && Layouts.KWinVirtualKeyboard.available
         onVirtualKeyboardRequested: {

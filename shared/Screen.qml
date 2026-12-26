@@ -30,6 +30,7 @@ FocusScope {
     property var users: []
     property var sessions: []
     property var methods: []
+    property bool methodsEnabled: true
     property int userIndex: -1
     property int sessionIndex: -1
     property int methodIndex: -1
@@ -490,6 +491,7 @@ FocusScope {
                     glyph: modelData.icon
                     hint: modelData.label
                     highlighted: modelData.index === view.methodIndex
+                    enabled: view.methodsEnabled
                     onClicked: view.methodSelected(modelData.index)
                 }
             }

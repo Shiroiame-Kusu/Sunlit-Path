@@ -15,6 +15,7 @@ Item {
     readonly property bool chinese: Qt.locale().name.startsWith("zh")
     readonly property bool activeView: Window.window?.active ?? false
     property bool pending: false
+    property bool keyPending: false
     property string notice: ""
     property int selectedUser: -1
     property int selectedSession: -1
@@ -22,6 +23,10 @@ Item {
     property var desktops: []
 
     readonly property var account: selectedUser >= 0 ? accounts[selectedUser] : null
+    readonly property string loginName: panel.manualUser ? panel.usernameField.text.trim() : account?.login ?? ""
+    readonly property bool keyEnabled: panel.allowEmpty && loginName.length > 0
+                                       && loginName === String(config.securityKeyUser ?? "")
+    readonly property string touchCue: "Press the button on your security key."
 
     function flag(value, fallback) {
         if (value === undefined || value === null || value === "") return fallback
@@ -108,6 +113,7 @@ Item {
     }
 
     function error(message) {
+        keyPending = false
         pending = false
         panel.clearPassword()
         notice = message
@@ -117,7 +123,7 @@ Item {
 
     function login(password) {
         if (pending) return
-        const username = panel.manualUser ? panel.usernameField.text.trim() : account?.login
+        const username = loginName
         if (!username) {
             error(chinese ? "请输入用户名" : "Enter your username")
             return
@@ -133,7 +139,9 @@ Item {
         // SDDM can authorize it. We never interpret it as successful locally.
         if (!password && !panel.allowEmpty) return
         pending = true
-        notice = password ? "" : (chinese ? "正在等待系统验证…" : "Waiting for authentication…")
+        keyPending = !password && keyEnabled
+        notice = keyPending ? (chinese ? "正在检测安全密钥…" : "Checking for your security key…")
+                            : password ? "" : (chinese ? "正在等待系统验证…" : "Waiting for authentication…")
         panel.clearPassword()
         sddm.login(username, password, selectedSession)
     }
@@ -141,11 +149,15 @@ Item {
     Connections {
         target: sddm
         function onLoginFailed() {
-            if (root.pending)
+            if (root.keyPending)
+                root.error(root.chinese ? "请检查安全密钥后重试，或使用密码。" : "Check your key and try again, or use your password.")
+            else if (root.pending)
                 root.error(root.chinese ? "登录失败，请重试" : "Login failed. Try again.")
         }
         function onInformationMessage(message) {
-            if (root.pending) root.notice = message
+            if (!root.pending) return
+            root.notice = root.keyPending && root.chinese && message.trim() === root.touchCue
+                          ? "请按一下安全密钥上的按钮。" : message
         }
         function onLoginSucceeded() {
             panel.clearPassword()
@@ -200,6 +212,13 @@ Item {
         wallpaperSource: root.localImage(config.background)
         showClock: root.flag(config.showClock, true)
         allowEmpty: root.flag(config.allowEmptySubmission, true)
+        methods: root.keyEnabled ? [
+            { index: 0, label: root.chinese ? "密码" : "Password", icon: "password" },
+            { index: 1, label: root.chinese ? "安全密钥" : "Security Key", icon: "key" }
+        ] : []
+        methodIndex: root.keyPending ? 1 : 0
+        methodsEnabled: !root.pending
+        passwordVisible: !root.keyPending
         busy: root.pending
         message: root.notice
         placeholder: root.chinese ? "输入密码" : "Enter Password"
@@ -213,6 +232,12 @@ Item {
         canVirtualKeyboard: keyHelper.item?.available ?? false
 
         onSubmitted: password => root.login(password)
+        onMethodSelected: index => {
+            if (root.pending || !root.keyEnabled) return
+            // Never forward text from the password box on a key request.
+            if (index === 1) root.login("")
+            else if (index === 0) focusPassword()
+        }
         onEscapeRequested: {
             if (root.pending) return
             root.notice = ""

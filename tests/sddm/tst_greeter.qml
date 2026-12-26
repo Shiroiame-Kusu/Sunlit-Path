@@ -13,6 +13,7 @@ Item {
         property string background: "Sunlit/Redwoods.png"
         property bool showClock: false
         property bool allowEmptySubmission: true
+        property string securityKeyUser: ""
     }
     property var userModel: ListModel {
         property int lastIndex: 1
@@ -68,12 +69,55 @@ Item {
         }
         function init() {
             config.allowEmptySubmission = true
+            config.securityKeyUser = ""
             sddm.loginFailed()
             sddm.calls = 0
             panel.userSelected(1)
             panel.sessionSelected(1)
             panel.clearPassword()
             panel.focusPassword()
+        }
+        function test_securityKey() {
+            compare(panel.methods.length, 0)
+            panel.methodSelected(1)
+            compare(sddm.calls, 0)
+            config.securityKeyUser = "ben"
+            compare(panel.methods[1].icon, "key")
+            panel.sessionSelected(0)
+            panel.passwordField.text = "never-forward"
+            panel.methodSelected(1)
+            compare(panel.passwordField.length, 0)
+            verify(panel.busy && !panel.passwordVisible && !panel.methodsEnabled)
+            verify(sddm.empty)
+            compare(sddm.lastSession, 0)
+            compare(sddm.lastUsername, "ben")
+            compare(panel.methodIndex, 1)
+            panel.methodSelected(1)
+            panel.submitted("duplicate")
+            compare(sddm.calls, 1)
+            sddm.informationMessage("Press the button on your security key.")
+            verify(panel.message.includes("button") || panel.message.includes("按钮"))
+            sddm.loginFailed()
+            verify(panel.passwordVisible && !panel.busy && panel.methodsEnabled)
+            compare(panel.methodIndex, 0)
+            verify(!!panel.message)
+            panel.submitted("sample")
+            verify(!sddm.empty && panel.passwordVisible)
+            sddm.loginFailed()
+            panel.submit()
+            verify(sddm.empty && !panel.passwordVisible)
+            sddm.socketDisconnected()
+            verify(panel.passwordVisible && !panel.busy)
+            config.allowEmptySubmission = false
+            compare(panel.methods.length, 0)
+            config.allowEmptySubmission = true
+            panel.userSelected(0)
+            compare(panel.methods.length, 0)
+            panel.methodSelected(1)
+            compare(sddm.calls, 3)
+            panel.userSelected(-1)
+            panel.usernameField.text = " ben "
+            compare(panel.methods.length, 2)
         }
 
         function test_routingAndRetry() {
